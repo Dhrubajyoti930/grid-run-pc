@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pixel Void: Persistent Golem</title>
+    <style>
+        :root {
+            --ui-white: rgba(255, 255, 255, 0.8);
+            --ui-red: #ef4444;
+            --wood: #8B4513;
+            --golem: #22c55e;
+            --energy: #eab308;
+        }
+
+        body {
+            background-color: #050505;
+            color: white;
+            font-family: 'Courier New', monospace;
+            margin: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        #hud {
+            position: fixed;
+            top: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            z-index: 100;
+        }
+
+        #score-board {
+            display: flex;
+            gap: 20px;
+            font-size: 18px;
+            margin-bottom: 5px;
+        }
+
+        .best-label { color: var(--energy); font-size: 12px; display: block; text-align: center; }
+
+        .hp-container {
+            width: 200px;
+            height: 4px;
+            background: rgba(255,255,255,0.1);
+            border-radius: 2px;
+        }
+
+        #hp-fill {
+            width: 100%;
+            height: 100%;
+            background: var(--ui-red);
+            box-shadow: 0 0 10px var(--ui-red);
+            transition: width 0.3s ease;
+        }
+
+        #brush-indicator {
+            font-size: 14px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            font-weight: bold;
+        }
+
+        #pixel-canvas {
+            display: grid;
+            background: #000;
+            border: 1px solid #111;
+            position: relative;
+        }
+
+        .cell {
+            width: 30px;
+            height: 30px;
+            border: 0.1px solid #0a0a0a;
+            box-sizing: border-box;
+            transition: background 0.1s;
+        }
+
+        #cursor {
+            width: 30px;
+            height: 30px;
+            position: absolute;
+            border: 2px solid #fff;
+            box-sizing: border-box;
+            z-index: 10;
+            background: rgba(255, 255, 255, 0.1);
+            transition: all 0.05s linear;
+        }
+
+        #ghost, .golem-ent {
+            width: 30px;
+            height: 30px;
+            position: absolute;
+            z-index: 5;
+            transition: all 0.2s ease;
+        }
+
+        #ghost { background-color: #333; border: 1px solid #444; }
+        .golem-ent { 
+            background-color: var(--golem); 
+            border-radius: 4px; 
+            box-shadow: 0 0 15px var(--golem); 
+        }
+
+        .eating { background-color: #fff !important; transform: scale(1.2); }
+        .damage { background-color: #f00 !important; transform: scale(0.8); }
+        .wood-chew { background-color: var(--wood) !important; transform: scale(1.1); }
+        .harvest { background-color: var(--energy) !important; transform: scale(1.3); }
+        .score-pop { color: #22c55e !important; transform: scale(1.2); transition: 0.2s; }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <div id="score-board">
+            <div><span class="best-label">CURRENT</span><span id="current-score">0</span></div>
+            <div><span class="best-label">BEST</span><span id="high-score">0</span></div>
+        </div>
+        <div id="brush-indicator">Brush: White</div>
+        <div class="hp-container">
+            <div id="hp-fill"></div>
+        </div>
+        <div id="stat-line" style="font-size: 10px; color: #22c55e; min-height: 12px;"></div>
+    </div>
+
+    <div id="pixel-canvas">
+        <div id="cursor"></div>
+        <div id="ghost"></div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('pixel-canvas');
+        const cursor = document.getElementById('cursor');
+        const ghost = document.getElementById('ghost');
+        const hpFill = document.getElementById('hp-fill');
+        const brushText = document.getElementById('brush-indicator');
+        const statLine = document.getElementById('stat-line');
+        const scoreDisplay = document.getElementById('current-score');
+        const highScoreDisplay = document.getElementById('high-score');
+
+        const rows = 20, cols = 25, cellSize = 30;
+        let pX = 0, pY = 0;
+        let gX = cols - 1, gY = rows - 1;
+        
+        let ghostHP = 5;
+        let woodCount = 0;
+        let yellowAmmo = 0;
+        let score = 0;
+        let highScore = localStorage.getItem('pixelVoidHighScore') || 0;
+        let brushColor = "white"; 
+        let isPaused = false;
+
+        let activeGolem = null;
+
+        function init() {
+            canvas.style.gridTemplateColumns = `repeat(${cols}, ${cellSize}px)`;
+            for (let i = 0; i < rows * cols; i++) {
+                const cell = document.createElement('div');
+                cell.classList.add('cell');
+                cell.id = `c-${Math.floor(i / cols)}-${i % cols}`;
+                canvas.appendChild(cell);
+            }
+            highScoreDisplay.innerText = highScore;
+            render();
+        }
+
+        function addScore(pts) {
+            score += pts;
+            scoreDisplay.innerText = score;
+            
+            if (score > highScore) {
+                highScore = score;
+                highScoreDisplay.innerText = highScore;
+                localStorage.setItem('pixelVoidHighScore', highScore);
+                highScoreDisplay.classList.add('score-pop');
+                setTimeout(() => highScoreDisplay.classList.remove('score-pop'), 200);
+            }
+
+            scoreDisplay.classList.add('score-pop');
+            setTimeout(() => scoreDisplay.classList.remove('score-pop'), 200);
+        }
+
+        function checkGolemRitual(y, x) {
+            const center = document.getElementById(`c-${y}-${x}`);
+            if (!center || center.style.background !== "red") return;
+
+            const neighbors = [
+                [y-1,x-1],[y-1,x],[y-1,x+1],
+                [y,x-1],         [y,x+1],
+                [y+1,x-1],[y+1,x],[y+1,x+1]
+            ];
+            
+            if (neighbors.every(([ny, nx]) => document.getElementById(`c-${ny}-${nx}`)?.style.background === "white")) {
+                spawnGolem(y, x);
+                center.style.background = "";
+                neighbors.forEach(([ny, nx]) => {
+                    const n = document.getElementById(`c-${ny}-${nx}`);
+                    if(n) n.style.background = "";
+                });
+            }
+        }
+
+        function spawnGolem(y, x) {
+            if (activeGolem) activeGolem.element.remove();
+            const el = document.createElement('div');
+            el.className = 'golem-ent';
+            canvas.appendChild(el);
+            activeGolem = { x, y, hp: 3, element: el };
+            updateBrushUI();
+        }
+
+        function render() {
+            cursor.style.left = (pX * cellSize) + 'px';
+            cursor.style.top = (pY * cellSize) + 'px';
+            ghost.style.left = (gX * cellSize) + 'px';
+            ghost.style.top = (gY * cellSize) + 'px';
+            
+            if (activeGolem) {
+                activeGolem.element.style.left = (activeGolem.x * cellSize) + 'px';
+                activeGolem.element.style.top = (activeGolem.y * cellSize) + 'px';
+            }
+
+            if (pX === gX && pY === gY && !isPaused) resetGame();
+        }
+
+        function resetGame() {
+            document.querySelectorAll('.cell').forEach(c => c.style.background = "");
+            if (activeGolem) activeGolem.element.remove();
+            activeGolem = null;
+            pX = 0; pY = 0; gX = cols - 1; gY = rows - 1;
+            ghostHP = 5; woodCount = 0; yellowAmmo = 0; score = 0; brushColor = "white";
+            hpFill.style.width = "100%";
+            scoreDisplay.innerText = "0";
+            updateBrushUI();
+        }
+
+        function updateBrushUI() {
+            let label = brushColor === "brown" ? "Wood" : (brushColor === "yellow" ? "Energy" : brushColor);
+            brushText.innerText = `Brush: ${label} | Wood: ${woodCount} | Energy: ${yellowAmmo}`;
+            const colors = { red: "#ef4444", brown: "#8B4513", yellow: "#eab308", white: "white" };
+            brushText.style.color = colors[brushColor] || "white";
+            statLine.innerText = activeGolem ? `GOLEM HP: ${activeGolem.hp}` : "";
+        }
+
+        setInterval(() => {
+            if (isPaused) return;
+            const c = document.getElementById(`c-${gY}-${gX}`);
+
+            if (activeGolem && activeGolem.x === gX && activeGolem.y === gY) {
+                ghostHP--; woodCount++; activeGolem.hp--;
+                hpFill.style.width = (ghostHP / 5 * 100) + "%";
+                pauseGhost("damage", 400);
+                if (activeGolem.hp <= 0) { activeGolem.element.remove(); activeGolem = null; }
+                updateBrushUI();
+            }
+
+            if (c.style.background === "brown" || c.style.background === "rgb(139, 69, 19)") {
+                pauseGhost("wood-chew", 3000); 
+                c.style.background = ""; 
+                return;
+            }
+            if (c.style.background === "white") {
+                yellowAmmo++; 
+                c.style.background = ""; 
+                pauseGhost("harvest", 800); 
+                updateBrushUI();
+                return;
+            }
+            if (c.style.background === "red") {
+                addScore(100);
+                ghostHP--; woodCount++;
+                hpFill.style.width = (ghostHP / 5 * 100) + "%";
+                c.style.background = ""; 
+                pauseGhost("damage", 400);
+                if (ghostHP <= 0) { ghostHP = 5; gX = cols - 1; gY = rows - 1; hpFill.style.width="100%"; }
+                updateBrushUI();
+                return;
+            }
+
+            if (activeGolem) {
+                if (activeGolem.x < gX) activeGolem.x++; else if (activeGolem.x > gX) activeGolem.x--;
+                if (activeGolem.y < gY) activeGolem.y++; else if (activeGolem.y > gY) activeGolem.y--;
+            }
+            if (gX < pX) gX++; else if (gX > pX) gX--;
+            if (gY < pY) gY++; else if (gY > pY) gY--;
+            
+            render();
+        }, 600);
+
+        function pauseGhost(cls, dur) {
+            isPaused = true;
+            ghost.classList.add(cls);
+            setTimeout(() => {
+                isPaused = false;
+                ghost.classList.remove(cls);
+                render();
+            }, dur);
+        }
+
+        window.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            if (key === 'w' && pY > 0) pY--;
+            if (key === 's' && pY < rows - 1) pY++;
+            if (key === 'a' && pX > 0) pX--;
+            if (key === 'd' && pX < cols - 1) pX++;
+
+            if (e.key === 'ArrowRight') {
+                const cycle = ["white", "red", "yellow", "brown"];
+                let idx = cycle.indexOf(brushColor);
+                brushColor = cycle[(idx + 1) % cycle.length];
+                updateBrushUI();
+            }
+
+            if (e.code === 'Space') {
+                e.preventDefault();
+                const currentCell = document.getElementById(`c-${pY}-${pX}`);
+                if (brushColor === "brown") {
+                    if (woodCount > 0) { currentCell.style.background = "brown"; woodCount--; }
+                    if (woodCount <= 0) brushColor = "white";
+                } else if (brushColor === "yellow") {
+                    if (yellowAmmo > 0) { currentCell.style.background = "yellow"; yellowAmmo--; }
+                    if (yellowAmmo <= 0) brushColor = "white";
+                } else {
+                    currentCell.style.background = brushColor;
+                    if (brushColor === "red") checkGolemRitual(pY, pX);
+                }
+                updateBrushUI();
+            }
+            render();
+        });
+
+        init();
+    </script>
+</body>
+</html>
